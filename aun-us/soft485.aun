@@ -1,0 +1,172 @@
+// Copyright 2026 Takashi Toyoshima <toyoshim@gmail.com>. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+use gpio::*;
+use io::*;
+
+const B_IER_RECV_RDY: u8 = 0x01u8;
+const B_FCR_R_FIFO_CLR: u8 = 0x02u8;
+const B_MCR_OUT2: u8 = 0x08u8;
+
+const P4_0_BIT: u8 = 0u8;
+const P4_1_BIT: u8 = 1u8;
+
+#[space(XData)]
+static mut RECEIVING: bool = true;
+#[space(XData)]
+static mut SPEED_MODE: u8 = 0u8; // 0: 115200, 1: 1M, 2: 3M
+
+#[owned_by(Timer0)]
+#[space(Data)]
+static mut TX_COUNT: u8 = 20u8;
+#[owned_by(Timer0)]
+#[space(XData)]
+static mut TX_BITS: [u8; 10] = [0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 1u8];
+
+#[space(XData)]
+static mut TX_QUEUE: Queue<u8, 8>;
+
+#[owned_by(Uart1)]
+#[space(XData)]
+static mut RX_FIFO: [u8; 256] = [0u8; 256];
+#[owned_by(Uart1)]
+#[space(Data)]
+static mut RX_WR_PTR: u8 = 0u8;
+#[space(XData)]
+static mut RX_RD_PTR: u8 = 0u8;
+
+#[interrupt(Timer0, using(bank2))]
+fn soft485_int_tmr0() {
+    if TX_COUNT == 20u8 {
+        let mut byte: u8 = 0u8;
+        if !TX_QUEUE.pop(&mut byte) {
+            return;
+        }
+        TX_BITS[0] = 0u8;
+        for i in 0u8..8u8 {
+            TX_BITS[(i +% 1u8) as u16] = (byte >> i) & 1u8;
+        }
+        TX_BITS[9] = 1u8;
+        TX_COUNT = 0u8;
+    }
+    if (TX_COUNT & 1u8) == 0u8 {
+        TX_COUNT = TX_COUNT +% 1u8;
+        return;
+    }
+    if TX_BITS[(TX_COUNT >> 1u8) as u16] != 0u8 {
+        io_bit_out(P4_OUT, P4_0_BIT, true);
+        io_bit_out(P4_OUT, P4_1_BIT, false);
+    } else {
+        io_bit_out(P4_OUT, P4_0_BIT, false);
+        io_bit_out(P4_OUT, P4_1_BIT, true);
+    }
+    TX_COUNT = TX_COUNT +% 1u8;
+}
+
+#[interrupt(Uart1, using(bank3))]
+fn soft485_int_uart() {
+    if (io_in(SER1_LSR) & B_LSR_DATA_RDY) == 0u8 {
+        return;
+    }
+    RX_FIFO[RX_WR_PTR as u16] = io_in(SER1_FIFO);
+    RX_WR_PTR = RX_WR_PTR +% 1u8;
+}
+
+pub fn soft485_init() {
+    // RXD1 connect P4.0, disable TXD1 by default
+    io_out(SER1_LCR, io_in(SER1_LCR) | B_LCR_DLAB); // Allow SER1_DIV, SER1_DLM, and SER1_DLL use
+    io_out(SER1_DIV, 1u8);
+    // { SER1_DLM, SER1_DLL } = Fsys(48M) * 2 / SER1_DIV / 16 / baudrate(115200)
+    io_out(SER1_DLM, 0u8);
+    io_out(SER1_DLL, 52u8); // should be set before enabling FIFO
+    io_out(SER1_LCR, io_in(SER1_LCR) & (B_LCR_DLAB ^ 0xFFu8));
+
+    // no parity, stop bit 1-bit, no interrupts by default
+    io_out(SER1_LCR, io_in(SER1_LCR) | (B_LCR_WORD_SZ0 | B_LCR_WORD_SZ1)); // data length 8-bits
+
+    io_out(SER1_IER, io_in(SER1_IER) | B_IER_RECV_RDY); // Enable RX ready interrupt
+    io_out(SER1_MCR, io_in(SER1_MCR) | B_MCR_OUT2);     // Enable UART1 interrupt trigger
+
+    // Timer0 mode 2, 8-bit auto
+    io_out(TMOD, (io_in(TMOD) | B_T0_M1) & (B_T0_M0 ^ 0xFFu8));
+    io_out(T2MOD, io_in(T2MOD) | B_T0_CLK); // faster clock
+    io_out(TL0, 0u8);
+    io_out(TH0, 48u8); // 115200 x2
+    io_bit_out(IE, ET0_BIT, true);
+    io_bit_out(IE, EA_BIT, true);
+
+    soft485_input();
+}
+
+pub fn soft485_send(val: u8) {
+    while !TX_QUEUE.push(val) {}
+}
+
+pub fn soft485_ready() -> bool {
+    if !RECEIVING {
+        return false;
+    }
+    let wr: u8 = critical { RX_WR_PTR };
+    RX_RD_PTR != wr
+}
+
+pub fn soft485_recv() -> u8 {
+    while !soft485_ready() {}
+    let val: u8 = critical { RX_FIFO[RX_RD_PTR as u16] };
+    RX_RD_PTR = RX_RD_PTR +% 1u8;
+    val
+}
+
+pub fn soft485_input() {
+    // Wait until data in the FIFO gets empty.
+    while !TX_QUEUE.is_empty() {}
+    loop {
+        let cnt: u8 = critical { TX_COUNT };
+        if cnt == 20u8 {
+            break;
+        }
+    }
+
+    pin_mode(4u8, 0u8, PinMode::Input);
+    pin_mode(4u8, 1u8, PinMode::Input);
+    io_out(SER1_FCR, B_FCR_R_FIFO_CLR); // Clear FIFO
+    io_out(SER1_FCR, B_FCR_FIFO_EN);    // Enable FIFO
+    io_bit_out(TCON, TR0_BIT, false);   // Stop timer count
+    io_bit_out(IE_EX, IE_UART1_BIT, true); // Enable UART1 interrupt
+    RECEIVING = true;
+}
+
+pub fn soft485_output() {
+    io_bit_out(IE_EX, IE_UART1_BIT, false); // Disable UART1 interrupt
+    io_out(SER1_FCR, 0u8);                  // Disable FIFO
+    digital_write(4u8, 0u8, Level::High);
+    digital_write(4u8, 1u8, Level::Low);
+    pin_mode(4u8, 0u8, PinMode::Output);
+    pin_mode(4u8, 1u8, PinMode::Output);
+    if SPEED_MODE == 0u8 {
+        io_out(TL0, 0u8);
+        critical {
+            TX_COUNT = 20u8;
+        }
+        io_bit_out(TCON, TR0_BIT, true); // Start timer count
+    }
+    RECEIVING = false;
+}
+
+pub fn soft485_set_recv_speed(mode: u8) {
+    SPEED_MODE = mode;
+    io_out(SER1_LCR, io_in(SER1_LCR) | B_LCR_DLAB); // Allow SER1_DLL use
+    match mode {
+        0u8 => { io_out(SER1_DLL, 52u8); } // 115200
+        1u8 => { io_out(SER1_DLL, 6u8); }  // 1M
+        2u8 => { io_out(SER1_DLL, 2u8); }  // 3M
+        _ => {}
+    }
+    io_out(SER1_LCR, io_in(SER1_LCR) & (B_LCR_DLAB ^ 0xFFu8));
+    if RECEIVING {
+        soft485_input();
+    } else {
+        soft485_output();
+    }
+}

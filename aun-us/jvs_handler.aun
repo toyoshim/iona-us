@@ -1,0 +1,229 @@
+// Copyright 2026 Takashi Toyoshima <toyoshim@gmail.com>. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+use client::*;
+use controller::*;
+use jvsio_types::*;
+use serial::*;
+use settings::*;
+
+#[space(XData)]
+static mut COIN_INDEX_BIAS: i8 = 0i8;
+#[space(XData)]
+static mut GPOUT: u8 = 0u8;
+#[space(XData)]
+static mut RESERVED_COIN_INDEX_BIAS: i8 = 0i8;
+#[space(XData)]
+static mut RESERVED_COIN: [u8; 2] = [0u8, 0u8];
+
+fn emit_id_str(s: &const [u8], to_serial: bool) {
+    if to_serial {
+        serial_println(s);
+    } else {
+        let mut r: Cursor = Cursor::new(s);
+        while !r.is_empty() {
+            jvsio_node_push_report(r.next_u8());
+        }
+    }
+}
+
+fn emit_current_id(to_serial: bool) {
+    match SETTINGS.id {
+        1u8 => emit_id_str("namco ltd.;JYU-PCB;compat Ver3.00;MP07-IONA-US,2Coins 2Guns", to_serial),
+        2u8 => emit_id_str("namco ltd.;NA-JV;Ver4.00;JPN,Multipurpose.,MP07-IONA-US,v3.00", to_serial),
+        3u8 => emit_id_str("namco ltd.;TSS-I/O;Ver2.02;JPN,GUN-EXTENTION,MP07-IONA-US,v3.00", to_serial),
+        _ => emit_id_str("SEGA ENTERPRISES,LTD.compat;MP07-IONA-US;ver3.00", to_serial),
+    }
+}
+
+pub fn jvs_print_current_id() {
+    emit_current_id(true);
+}
+
+pub fn jvs_handler_rollback() {
+    COIN_INDEX_BIAS = RESERVED_COIN_INDEX_BIAS;
+    controller_coin_set(0u8, RESERVED_COIN[0]);
+    controller_coin_set(1u8, RESERVED_COIN[1]);
+}
+
+pub fn jvs_handler_receive_command(_node: u8, data: &[u8], base: u8, _len: u8, commit: bool) -> bool {
+    let b: u16 = base as u16;
+    let cmd: u8 = data[b];
+    let mut handled: bool = true;
+
+    match cmd {
+        K_CMD_RESET => {
+            COIN_INDEX_BIAS = 0i8;
+        }
+        K_CMD_IO_ID => {
+            jvsio_node_push_report(K_REPORT_OK);
+            emit_current_id(false);
+            jvsio_node_push_report(0x00u8);
+        }
+        K_CMD_FUNCTION_CHECK => {
+            jvsio_node_push_report(K_REPORT_OK);
+
+            jvsio_node_push_report(0x01u8); // sw
+            let mut players: u8 = 2u8;
+            let mut gpouts: u8 = 18u8;
+            if SETTINGS.id == IT_NAMCO_NAJV {
+                jvsio_node_push_report(0x01u8); // players
+                jvsio_node_push_report(0x18u8); // buttons
+                jvsio_node_push_report(0x00u8);
+                gpouts = 18u8;
+                players = 1u8;
+            } else if SETTINGS.id == IT_NAMCO_TSS {
+                jvsio_node_push_report(0x01u8); // players
+                jvsio_node_push_report(0x0Cu8); // buttons
+                jvsio_node_push_report(0x00u8);
+                gpouts = 3u8;
+                players = 1u8;
+            } else {
+                jvsio_node_push_report(0x02u8); // players
+                jvsio_node_push_report(0x10u8); // buttons
+                jvsio_node_push_report(0x00u8);
+            }
+
+            jvsio_node_push_report(0x02u8);  // coin
+            jvsio_node_push_report(players); // slots
+            jvsio_node_push_report(0x00u8);
+            jvsio_node_push_report(0x00u8);
+
+            if SETTINGS.analog_input_count != 0u8 {
+                jvsio_node_push_report(0x03u8); // analog inputs
+                jvsio_node_push_report(SETTINGS.analog_input_count);
+                jvsio_node_push_report(SETTINGS.analog_input_width);
+                jvsio_node_push_report(0x00u8);
+            }
+
+            if SETTINGS.rotary_input_count != 0u8 {
+                jvsio_node_push_report(0x04u8); // rotary inputs
+                jvsio_node_push_report(SETTINGS.rotary_input_count);
+                jvsio_node_push_report(0x00u8);
+                jvsio_node_push_report(0x00u8);
+            }
+
+            if SETTINGS.screen_position_count != 0u8 {
+                jvsio_node_push_report(0x06u8); // screen position inputs
+                jvsio_node_push_report(SETTINGS.screen_position_width);
+                jvsio_node_push_report(SETTINGS.screen_position_width);
+                jvsio_node_push_report(SETTINGS.screen_position_count);
+            }
+
+            jvsio_node_push_report(0x12u8); // general purpose driver
+            jvsio_node_push_report(gpouts); // slots
+            jvsio_node_push_report(0x00u8);
+            jvsio_node_push_report(0x00u8);
+
+            if SETTINGS.analog_output != 0u8 {
+                jvsio_node_push_report(0x13u8); // analog output
+                jvsio_node_push_report(SETTINGS.analog_output);
+                jvsio_node_push_report(0x00u8);
+                jvsio_node_push_report(0x00u8);
+            }
+
+            if SETTINGS.character_display_width != 0u8 {
+                jvsio_node_push_report(0x14u8); // character output
+                jvsio_node_push_report(SETTINGS.character_display_width);
+                jvsio_node_push_report(SETTINGS.character_display_height);
+                jvsio_node_push_report(0x00u8); // code
+            }
+
+            jvsio_node_push_report(0x00u8);
+        }
+        K_CMD_SW_INPUT => {
+            jvsio_node_push_report(K_REPORT_OK);
+            if client_get_current_speed() == JvsCommSupMode::Mode115200 {
+                // Normal JVS keeps calling this per frame, and we can run autofire
+                // logic synchronized with the frame rate here. JVS Dash would not.
+                settings_rapid_sync();
+            }
+            jvsio_node_push_report(controller_head());
+            let players: u8 = data[b +% 1u16];
+            let bytes: u8 = data[b +% 2u16];
+            for player in 0u8..players {
+                for i in 0u8..bytes {
+                    jvsio_node_push_report(controller_data(player, i, GPOUT));
+                }
+            }
+        }
+        K_CMD_COIN_INPUT => {
+            jvsio_node_push_report(K_REPORT_OK);
+            let slots: u8 = data[b +% 1u16];
+            if slots <= 2u8 {
+                for i in 0u8..slots {
+                    jvsio_node_push_report(0u8);
+                    jvsio_node_push_report(controller_coin(i));
+                }
+            }
+        }
+        K_CMD_ANALOG_INPUT => {
+            jvsio_node_push_report(K_REPORT_OK);
+            let count: u8 = data[b +% 1u16];
+            for i in 0u8..count {
+                let value: u16 = controller_analog(i) & SETTINGS.analog_input_mask;
+                jvsio_node_push_report((value >> 8u16) as u8);
+                jvsio_node_push_report((value & 0xFFu16) as u8);
+            }
+        }
+        K_CMD_ROTARY_INPUT => {
+            jvsio_node_push_report(K_REPORT_OK);
+            let count: u8 = data[b +% 1u16];
+            for i in 0u8..count {
+                let value: u16 = controller_rotary(i);
+                jvsio_node_push_report((value >> 8u16) as u8);
+                jvsio_node_push_report((value & 0xFFu16) as u8);
+            }
+        }
+        K_CMD_SCREEN_POSITION_INPUT => {
+            jvsio_node_push_report(K_REPORT_OK);
+            let index: u8 = data[b +% 1u16] -% 1u8;
+            let shift: u16 = (16u8 -% SETTINGS.screen_position_width) as u16;
+            let mut x: u16 = controller_screen(index, 0u8) >> shift;
+            let mut y: u16 = controller_screen(index, 1u8) >> shift;
+            if SETTINGS.id == IT_NAMCO_NAJV || SETTINGS.id == IT_NAMCO_TSS {
+                x = settings_adjust_x(x);
+                y = settings_adjust_y(y);
+            }
+            jvsio_node_push_report((x >> 8u16) as u8);
+            jvsio_node_push_report((x & 0xFFu16) as u8);
+            jvsio_node_push_report((y >> 8u16) as u8);
+            jvsio_node_push_report((y & 0xFFu16) as u8);
+        }
+        K_CMD_COIN_SUB | K_CMD_COIN_ADD => {
+            // Coin slot index should start with 1, but some PCB seem to expect
+            // starting with 0. Following code detects the slot index 0 and sets the
+            // bias to 1 so that it offsets.
+            let raw_slot: u8 = data[b +% 1u16];
+            if raw_slot == 0u8 {
+                COIN_INDEX_BIAS = 1i8;
+            }
+            let slot: u8 = ((raw_slot as i8) +% COIN_INDEX_BIAS -% 1i8) as u8;
+            let amount: u8 = data[b +% 3u16];
+            if cmd == K_CMD_COIN_SUB {
+                controller_coin_sub(slot, amount);
+            } else {
+                controller_coin_add(slot, amount);
+            }
+            jvsio_node_push_report(K_REPORT_OK);
+        }
+        K_CMD_DRIVER_OUTPUT => {
+            GPOUT = data[b +% 2u16];
+            jvsio_node_push_report(K_REPORT_OK);
+        }
+        K_CMD_ANALOG_OUTPUT | K_CMD_CHARACTER_OUTPUT => {
+            jvsio_node_push_report(K_REPORT_OK);
+        }
+        _ => {
+            handled = false;
+        }
+    }
+
+    if commit {
+        RESERVED_COIN_INDEX_BIAS = COIN_INDEX_BIAS;
+        RESERVED_COIN[0] = controller_coin(0u8);
+        RESERVED_COIN[1] = controller_coin(1u8);
+    }
+    handled
+}

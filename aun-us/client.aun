@@ -1,0 +1,254 @@
+// Copyright 2026 Takashi Toyoshima <toyoshim@gmail.com>. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+use adc::*;
+use ch559::*;
+use gpio::*;
+use io::*;
+use jvsio_types::*;
+use led::*;
+use pwm1::*;
+use serial::*;
+use settings::*;
+use soft485::*;
+
+const B_P4_DRV: u8 = 0x04u8;
+
+#[space(XData)]
+static mut V3: bool = false;
+#[space(XData)]
+static mut MODE_IN: bool = true;
+#[space(XData)]
+static mut SENSE: u16 = 0xFFFFu16;
+#[space(XData)]
+static mut CLIENT_COMM_MODE: JvsCommSupMode = JvsCommSupMode::Mode115200;
+#[space(XData)]
+static mut DBG_SERIAL: bool = false;
+
+extern "asm" {
+    fn iona_data_write_3m(data: u8 in dpl);
+}
+
+#[export_name = "_iona_data_write_3m"]
+#[naked]
+pub unsafe fn asm_iona_data_write_3m() {
+    asm!(
+        "mov 0xC0, r2",
+        "mov r1, #0x01",
+        "mov r2, #0x02",
+        "mov a, dpl",
+        "mov r7, #0x08",
+        "_3m_loop:",
+        "rrc a",
+        "jc _3m_send_1",
+        "_3m_send_0:",
+        "nop",
+        "nop",
+        "mov 0xC0, r2",
+        "nop",
+        "nop",
+        "nop",
+        "nop",
+        "djnz r7, _3m_loop",
+        "sjmp _3m_stop",
+        "_3m_send_1:",
+        "mov 0xC0, r1",
+        "nop",
+        "nop",
+        "nop",
+        "nop",
+        "djnz r7, _3m_loop",
+        "sjmp _3m_stop",
+        "_3m_stop:",
+        "nop",
+        "nop",
+        "nop",
+        "mov 0xC0, r1",
+        "ret"
+    );
+}
+
+fn update_direction() {
+    // Activate pull-down only if the serial I/O direction is input.
+    let activate: bool = MODE_IN && SETTINGS.data_signal_adjustment;
+    pin_mode(2u8, 0u8, if activate { PinMode::Output } else { PinMode::Input });
+
+    // External RS485 controller DE-/RE (for v3 board)
+    if V3 {
+        digital_write(4u8, 1u8, if MODE_IN { Level::Low } else { Level::High });
+    }
+}
+
+fn txd1_send(data: u8) {
+    while (io_in(SER1_LSR) & B_LSR_T_FIFO_EMP) == 0u8 {}
+    io_out(SER1_FIFO, data);
+}
+
+pub fn client_is_data_available() -> bool {
+    update_direction();
+    soft485_ready()
+}
+
+pub fn client_will_send() {
+    MODE_IN = false;
+    update_direction();
+    if !V3 {
+        soft485_output();
+    }
+}
+
+pub fn client_will_receive() {
+    if V3 {
+        while (io_in(SER1_LSR) & B_LSR_T_ALL_EMP) == 0u8 {}
+    } else {
+        soft485_input();
+    }
+    MODE_IN = true;
+    update_direction();
+}
+
+pub fn client_send(data: u8) {
+    if V3 {
+        txd1_send(data);
+    } else if CLIENT_COMM_MODE == JvsCommSupMode::Mode3M {
+        unsafe { iona_data_write_3m(data); }
+    } else {
+        soft485_send(data);
+    }
+}
+
+pub fn client_receive() -> u8 {
+    soft485_recv()
+}
+
+pub fn client_dump(s: &const [u8], data: &[u8], base: u8, len: u8) {
+    if !DBG_SERIAL {
+        return;
+    }
+    serial_print(s);
+    serial_print(": ");
+    for i in 0u8..len {
+        serial_print_hex_u8(data[(base as u16) +% (i as u16)]);
+        serial_putc(b' ');
+    }
+    serial_println("");
+}
+
+pub fn client_is_sense_ready() -> bool {
+    if !V3 {
+        return true;
+    }
+
+    client_poll();
+    // The downstream SENSE seems > 3V, maybe pull-up 5V, in disconnected state.
+    if SENSE > 55000u16 {
+        return true;
+    }
+    // The downstream SENSE seems < 1V, in ready state.
+    if SENSE < 20000u16 {
+        return true;
+    }
+    // Otherwise, it's still under address configuration.
+    false
+}
+
+pub fn client_set_comm_sup_mode(mode: JvsCommSupMode, dryrun: bool) -> bool {
+    if (mode != JvsCommSupMode::Mode115200)
+        && (!SETTINGS.jvs_dash_support || mode != JvsCommSupMode::Mode3M)
+    {
+        return false;
+    }
+    if !dryrun {
+        soft485_set_recv_speed(mode as u8);
+        if V3 {
+            // External RS485 controller setup restore
+            update_direction();
+            pin_mode(4u8, 1u8, PinMode::Output);
+        }
+        let led_m: LedMode = if mode == JvsCommSupMode::Mode3M {
+            LedMode::BlinkTwice
+        } else {
+            LedMode::On
+        };
+        settings_led_mode(led_m);
+        CLIENT_COMM_MODE = mode;
+    }
+    true
+}
+
+pub fn client_set_sense(ready: bool) {
+    io_out(P5_IN, io_in(P5_IN) | B_P4_DRV);
+    pwm1_enable(!ready);
+}
+
+pub fn client_set_led(ready: bool) {
+    let mode: LedMode = if ready {
+        if CLIENT_COMM_MODE == JvsCommSupMode::Mode3M {
+            LedMode::BlinkThreeTimes
+        } else {
+            LedMode::On
+        }
+    } else if SETTINGS.data_signal_adjustment {
+        LedMode::FasterBlink
+    } else {
+        LedMode::FastBlink
+    };
+    settings_led_mode(mode);
+}
+
+pub fn client_delay_microseconds(_usec: u16) {
+    // Omit delay as it isn't needed practically.
+}
+
+pub fn client_init() {
+    // Check V3 board that P4_2 is connected to GND.
+    pin_mode(4u8, 2u8, PinMode::InputPullup);
+    delay_us(1000u32);
+    if digital_read(4u8, 2u8) == Level::Low {
+        V3 = true;
+    }
+    pin_mode(4u8, 2u8, PinMode::Input);
+
+    if V3 {
+        // Assign TXD1 to P4.4.
+        io_out(SER1_IER, (io_in(SER1_IER) | B_IER_PIN_MOD0) & (B_IER_PIN_MOD1 ^ 0xFFu8));
+
+        soft485_init();
+        pin_mode(4u8, 4u8, PinMode::Output);
+
+        // External RS485 controller setup
+        digital_write(4u8, 1u8, Level::Low);
+        pin_mode(4u8, 1u8, PinMode::Output);
+
+        // Pull-up for downstream JVS sense (for v3 board)
+        adc_init();
+        adc_select(7u8);
+        pin_mode(3u8, 0u8, PinMode::InputPullup);
+    } else {
+        soft485_init();
+    }
+
+    // Additional D+ pull-down that is activated only on receiving.
+    digital_write(2u8, 0u8, Level::Low);
+
+    // Drive sense signal.
+    pwm1_init();
+    pwm1_duty(3u8, 4u8);
+
+    client_set_led(false);
+}
+
+pub fn client_poll() {
+    if V3 {
+        let mut val: u16 = 0u16;
+        if adc_peek(&mut val) {
+            // Extends to 16-bit range.
+            SENSE = val << 5u16;
+        }
+    }
+}
+
+pub fn client_get_current_speed() -> JvsCommSupMode {
+    CLIENT_COMM_MODE
+}

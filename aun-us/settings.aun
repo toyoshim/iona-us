@@ -1,0 +1,432 @@
+// Copyright 2026 Takashi Toyoshima <toyoshim@gmail.com>. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+use ch559::*;
+use gpio::*;
+use io::*;
+use led::*;
+use timer3::*;
+
+pub const IT_SEGA: u8 = 0u8;
+pub const IT_NAMCO_JYU: u8 = 1u8;
+pub const IT_NAMCO_NAJV: u8 = 2u8;
+pub const IT_NAMCO_TSS: u8 = 3u8;
+
+pub const AT_NONE: u8 = 0u8;
+pub const AT_DIGITAL: u8 = 1u8;
+pub const AT_ANALOG: u8 = 2u8;
+pub const AT_ROTARY: u8 = 3u8;
+pub const AT_SCREEN: u8 = 4u8;
+
+const FLASH_BASE: u16 = 0xF000u16;
+const OPT_FLASH_BASE: u16 = 0xEC00u16;
+
+const AI_X_MIN: u16 = 0u16;
+const AI_Y_MIN: u16 = 1u16;
+const AI_X_MAX: u16 = 2u16;
+const AI_Y_MAX: u16 = 3u16;
+
+const AI_X_BASE: u16 = 0u16;
+const AI_Y_BASE: u16 = 1u16;
+const AI_X_SCALE: u16 = 2u16;
+const AI_Y_SCALE: u16 = 3u16;
+
+// Decoded struct of https://github.com/toyoshim/iona-us/wiki/v2-settings
+pub struct Settings {
+    id: u8,
+    analog_input_count: u8,
+    analog_input_width: u8,
+    analog_input_mask: u16,
+    rotary_input_count: u8,
+    screen_position_count: u8,
+    screen_position_width: u8,
+    analog_output: u8,
+    character_display_width: u8,
+    character_display_height: u8,
+    jvs_dash_support: bool,
+    data_signal_adjustment: bool,
+    analog_type: [u8; 12],
+    analog_index: [u8; 12],
+    analog_polarity: [bool; 12],
+    digital_map: [u8; 128],
+    rapid_fire: [u8; 24],
+    seq_pattern: [u8; 8],
+    seq_bit: [u8; 8],
+    seq_mask: [u8; 8],
+    seq_invert: [bool; 8],
+    seq_on: [bool; 8],
+    gear_sequence_support: [bool; 2],
+    gear_control: [u8; 24],
+}
+
+#[space(XData)]
+pub static mut SETTINGS: Settings = Settings { .. };
+
+#[space(XData)]
+static mut CURRENT_SETTING: u8 = 0u8; // valid range is [0..=5]
+#[space(XData)]
+static mut POLL_MSEC: u16 = 0u16;
+#[space(XData)]
+static mut LED_CURRENT_MODE: LedMode = LedMode::On;
+#[space(XData)]
+static mut ADJUST: [u16; 4] = [0x0000u16, 0x0000u16, 0x0400u16, 0x0400u16];
+
+// NORMAL
+//   -> Press TEST and SERVICE for 1sec
+// PRE_CONFIG
+//   -> Release: CONFIG (Click TEST to increase setting ID, Click SERVICE to save & return)
+//   -> Hold 3sec: ADJUST (Take 4 corner positions on triggers)
+const S_NORMAL: u8 = 0u8;
+const S_PRE_CONFIG: u8 = 1u8;
+const S_CONFIG: u8 = 2u8;
+const S_ADJUST: u8 = 3u8;
+
+#[space(XData)]
+static mut STATE: u8 = S_NORMAL;
+#[space(XData)]
+static mut STATE_VAL: u8 = 0u8;
+
+extern "asm" {
+    fn iona_read_code_u8(addr: u16 in dptr) -> u8 in a;
+}
+
+#[export_name = "_iona_read_code_u8"]
+#[naked]
+pub unsafe fn asm_iona_read_code_u8() {
+    asm!(
+        "clr a",
+        "movc a, @a+dptr",
+        "ret"
+    );
+}
+
+fn read_flash(offset: u16) -> u8 {
+    unsafe { iona_read_code_u8(FLASH_BASE +% offset) }
+}
+
+fn read_opt_flash(offset: u16) -> u8 {
+    unsafe { iona_read_code_u8(OPT_FLASH_BASE +% offset) }
+}
+
+fn test_pressed() -> bool {
+    digital_read(4u8, 7u8) == Level::Low
+}
+
+fn service_pressed() -> bool {
+    digital_read(4u8, 6u8) == Level::Low
+}
+
+fn shot_from_u8(v: u8) -> LedShot {
+    match v {
+        1u8 => LedShot::PulseTwice,
+        2u8 => LedShot::PulseThreeTimes,
+        3u8 => LedShot::PulseFourTimes,
+        4u8 => LedShot::PulseFiveTimes,
+        5u8 => LedShot::PulseSixTimes,
+        _ => LedShot::PulseOnce,
+    }
+}
+
+fn opt_flash_write(addr: u16, val_l: u8, val_h: u8) {
+    io_out(ROM_ADDR_H, (addr >> 8u16) as u8);
+    io_out(ROM_ADDR_L, (addr & 0xFFu16) as u8);
+    io_out(ROM_DATA_H, val_h);
+    io_out(ROM_DATA_L, val_l);
+    io_out(ROM_CTRL, ROM_CMD_PROG);
+}
+
+fn opt_flash_write_w(addr: u16, val: u16) {
+    opt_flash_write(addr, (val & 0xFFu16) as u8, (val >> 8u16) as u8);
+}
+
+fn store_opt() {
+    enter_safe_mode();
+    io_out(GLOBAL_CFG, io_in(GLOBAL_CFG) | B_CODE_WE);
+    io_out(ROM_ADDR_H, 0xECu8);
+    io_out(ROM_ADDR_L, 0x00u8);
+    io_out(ROM_CTRL, ROM_CMD_ERASE);
+
+    if io_in(ROM_STATUS) == ROM_STATUS_OK {
+        opt_flash_write(0xEC00u16, b'i', b'o');
+        opt_flash_write(0xEC02u16, b'n', b'@');
+        opt_flash_write(0xEC04u16, 0u8, CURRENT_SETTING);
+        opt_flash_write_w(0xEC06u16, ADJUST[0]);
+        opt_flash_write_w(0xEC08u16, ADJUST[1]);
+        opt_flash_write_w(0xEC0Au16, ADJUST[2]);
+        opt_flash_write_w(0xEC0Cu16, ADJUST[3]);
+    }
+
+    enter_safe_mode();
+    io_out(GLOBAL_CFG, io_in(GLOBAL_CFG) & (B_CODE_WE ^ 0xFFu8));
+    leave_safe_mode();
+}
+
+fn apply() {
+    let mut offset: u16 = 10u16;
+    for _id in 0u8..CURRENT_SETTING {
+        offset = offset +% 169u16;
+    }
+    let core0: u8 = read_flash(offset);
+    offset = offset +% 1u16;
+    let core1: u8 = read_flash(offset);
+    offset = offset +% 1u16;
+    let core2: u8 = read_flash(offset);
+    offset = offset +% 1u16;
+
+    SETTINGS.id = core0 >> 5u8;
+    if SETTINGS.id > 3u8 {
+        SETTINGS.id = 0u8;
+    }
+    SETTINGS.analog_input_count = ((core0 >> 2u8) & 7u8) << 1u8;
+    SETTINGS.analog_input_width = if (core0 & 3u8) != 0u8 { 16u8 } else { 0u8 };
+    SETTINGS.analog_input_mask = if SETTINGS.analog_input_width == 1u8 { 0xFFFFu16 } else { 0xFF00u16 };
+    SETTINGS.rotary_input_count = if (core1 & 0x20u8) != 0u8 { 2u8 } else { 0u8 };
+    SETTINGS.screen_position_count = (core1 >> 2u8) & 7u8;
+    if SETTINGS.screen_position_count > 2u8 {
+        SETTINGS.screen_position_count = 0u8;
+    }
+    SETTINGS.screen_position_width = if (core1 & 1u8) != 0u8 { 16u8 } else { 10u8 };
+    SETTINGS.analog_output = if (core2 & 0x40u8) != 0u8 { 2u8 } else { 0u8 };
+    SETTINGS.character_display_width = if (core2 & 0x08u8) != 0u8 { 16u8 } else { 0u8 };
+    SETTINGS.character_display_height = if (core2 & 0x08u8) != 0u8 { 1u8 } else { 0u8 };
+    SETTINGS.jvs_dash_support = (core2 & 4u8) != 0u8;
+    SETTINGS.data_signal_adjustment = (core2 & 2u8) != 0u8;
+
+    for p in 0u8..2u8 {
+        for i in 0u8..6u8 {
+            let data: u8 = read_flash(offset);
+            offset = offset +% 1u16;
+            let t: u8 = data >> 4u8;
+            let idx: u16 = ((p as u16) * 6u16) +% (i as u16);
+            SETTINGS.analog_type[idx] = if t < 5u8 { t } else { 0u8 };
+            SETTINGS.analog_index[idx] = data & 7u8;
+            SETTINGS.analog_polarity[idx] = (data & 8u8) != 0u8;
+        }
+    }
+
+    for p in 0u8..2u8 {
+        for i in 0u8..16u8 {
+            for j in 0u8..4u8 {
+                let idx: u16 = (((p as u16) * 16u16 +% (i as u16)) * 4u16) +% (j as u16);
+                SETTINGS.digital_map[idx] = read_flash(offset);
+                offset = offset +% 1u16;
+            }
+        }
+    }
+
+    for p in 0u8..2u8 {
+        SETTINGS.gear_sequence_support[p as u16] = false;
+        for i in 0u8..6u8 {
+            let data: u8 = read_flash(offset);
+            offset = offset +% 1u16;
+            let set1: u8 = (data >> 4u8) & 15u8;
+            let set2: u8 = data & 15u8;
+            let idx0: u16 = ((p as u16) * 12u16) +% ((i as u16) * 2u16);
+            let idx1: u16 = idx0 +% 1u16;
+            SETTINGS.rapid_fire[idx0] = if set1 < 8u8 { set1 } else { 0u8 };
+            SETTINGS.rapid_fire[idx1] = if set2 < 8u8 { set2 } else { 0u8 };
+            SETTINGS.gear_control[idx0] = if set1 == 8u8 || set1 == 9u8 { set1 -% 7u8 } else { 0u8 };
+            SETTINGS.gear_control[idx1] = if set2 == 8u8 || set2 == 9u8 { set2 -% 7u8 } else { 0u8 };
+            if set1 == 8u8 || set1 == 9u8 || set2 == 8u8 || set2 == 9u8 {
+                SETTINGS.gear_sequence_support[p as u16] = true;
+            }
+        }
+    }
+
+    SETTINGS.seq_pattern[0] = 0xFFu8;
+    SETTINGS.seq_bit[0] = 1u8;
+    SETTINGS.seq_mask[0] = 0xFFu8;
+    SETTINGS.seq_invert[0] = false;
+    SETTINGS.seq_on[0] = true;
+    for i in 1u8..8u8 {
+        let idx: u16 = i as u16;
+        SETTINGS.seq_pattern[idx] = read_flash(offset);
+        offset = offset +% 1u16;
+        let cfg: u8 = read_flash(offset);
+        offset = offset +% 1u16;
+        SETTINGS.seq_bit[idx] = 1u8;
+        SETTINGS.seq_mask[idx] = ((2u16 << ((cfg & 7u8) as u16)) -% 1u16) as u8;
+        SETTINGS.seq_invert[idx] = (cfg & 0x80u8) != 0u8;
+        SETTINGS.seq_on[idx] = true;
+    }
+}
+
+pub fn settings_init() {
+    pin_mode(4u8, 6u8, PinMode::InputPullup);
+    pin_mode(4u8, 7u8, PinMode::InputPullup);
+
+    led_init(1u8, 5u8, Level::Low);
+
+    if read_flash(0u16) != b'I'
+        || read_flash(1u16) != b'O'
+        || read_flash(2u16) != b'N'
+        || read_flash(3u16) != b'C'
+        || read_flash(4u16) != 1u8
+    {
+        led_mode(LedMode::BlinkThreeTimes);
+        loop {
+            led_poll();
+        }
+    }
+
+    CURRENT_SETTING = 0u8;
+    if read_opt_flash(0u16) == b'i'
+        && read_opt_flash(1u16) == b'o'
+        && read_opt_flash(2u16) == b'n'
+        && read_opt_flash(3u16) == b'@'
+    {
+        CURRENT_SETTING = read_opt_flash(5u16);
+        ADJUST[0] = ((read_opt_flash(7u16) as u16) << 8u16) | (read_opt_flash(6u16) as u16);
+        ADJUST[1] = ((read_opt_flash(9u16) as u16) << 8u16) | (read_opt_flash(8u16) as u16);
+        ADJUST[2] = ((read_opt_flash(11u16) as u16) << 8u16) | (read_opt_flash(10u16) as u16);
+        ADJUST[3] = ((read_opt_flash(13u16) as u16) << 8u16) | (read_opt_flash(12u16) as u16);
+    }
+    apply();
+
+    settings_led_mode(LedMode::Blink);
+}
+
+// Returns true if the active setting profile changed (caller should reset controller state).
+pub fn settings_poll(adj_trigger: bool, adj_x: u16, adj_y: u16) -> bool {
+    led_poll();
+    if timer3_tick_msec_between(POLL_MSEC, POLL_MSEC +% 17u16) {
+        return false;
+    }
+    POLL_MSEC = timer3_tick_msec();
+
+    let mut applied: bool = false;
+    if STATE == S_NORMAL {
+        if service_pressed() && test_pressed() {
+            STATE_VAL = STATE_VAL +% 1u8;
+            if STATE_VAL >= 60u8 {
+                STATE = S_PRE_CONFIG;
+                led_mode(LedMode::Off);
+            }
+        } else {
+            STATE_VAL = 0u8;
+        }
+    } else if STATE == S_PRE_CONFIG {
+        if service_pressed() && test_pressed() {
+            STATE_VAL = STATE_VAL +% 1u8;
+            if STATE_VAL >= 180u8 {
+                STATE = S_ADJUST;
+                STATE_VAL = 0u8;
+                ADJUST[AI_X_MIN] = 0xFFFFu16;
+                ADJUST[AI_Y_MIN] = 0xFFFFu16;
+                ADJUST[AI_X_MAX] = 0x0000u16;
+                ADJUST[AI_Y_MAX] = 0x0000u16;
+                led_mode(LedMode::Blink);
+            }
+        } else {
+            STATE_VAL = 3u8;
+            STATE = S_CONFIG;
+        }
+    } else if STATE == S_CONFIG {
+        let service: bool = (STATE_VAL & 2u8) != 0u8;
+        let test: bool = (STATE_VAL & 1u8) != 0u8;
+        let cur_service: bool = service_pressed();
+        let cur_test: bool = test_pressed();
+        if !service && cur_service {
+            STATE = S_NORMAL;
+            STATE_VAL = 0u8;
+            led_mode(LED_CURRENT_MODE);
+            store_opt();
+        } else if !test && cur_test {
+            CURRENT_SETTING = CURRENT_SETTING +% 1u8;
+            if CURRENT_SETTING > 5u8 {
+                CURRENT_SETTING = 0u8;
+            }
+            apply();
+            applied = true;
+            led_oneshot(shot_from_u8(CURRENT_SETTING));
+        }
+        STATE_VAL = (if cur_service { 2u8 } else { 0u8 }) | (if cur_test { 1u8 } else { 0u8 });
+    } else if STATE == S_ADJUST {
+        STATE_VAL = (STATE_VAL & 0xF0u8) | ((STATE_VAL << 1u8) & 0x0Fu8) | (if adj_trigger { 1u8 } else { 0u8 });
+        // Take 4 corner positions on triggers.
+        if (STATE_VAL & 0x0Fu8) == 1u8 {
+            if adj_x < ADJUST[AI_X_MIN] {
+                ADJUST[AI_X_MIN] = adj_x;
+            }
+            if ADJUST[AI_X_MAX] < adj_x {
+                ADJUST[AI_X_MAX] = adj_x;
+            }
+            if adj_y < ADJUST[AI_Y_MIN] {
+                ADJUST[AI_Y_MIN] = adj_y;
+            }
+            if ADJUST[AI_Y_MAX] < adj_y {
+                ADJUST[AI_Y_MAX] = adj_y;
+            }
+            STATE_VAL = STATE_VAL +% 0x10u8;
+            if STATE_VAL >= 0x40u8 {
+                // Obtains base and scale.
+                STATE = S_NORMAL;
+                let dx: u16 = ADJUST[AI_X_MAX] -% ADJUST[AI_X_MIN];
+                if dx != 0u16 {
+                    let scale_x: u32 = (640u32 << 16u32) / (dx as u32);
+                    ADJUST[AI_X_SCALE] = (scale_x & 0xFFFFu32) as u16;
+                }
+                let dy: u16 = ADJUST[AI_Y_MAX] -% ADJUST[AI_Y_MIN];
+                if dy != 0u16 {
+                    let scale_y: u32 = (960u32 << 16u32) / (dy as u32);
+                    ADJUST[AI_Y_SCALE] = (scale_y & 0xFFFFu32) as u16;
+                }
+                STATE_VAL = 0u8;
+                store_opt();
+                led_mode(LED_CURRENT_MODE);
+            }
+        }
+    }
+    applied
+}
+
+pub fn settings_test_pressed() -> bool {
+    (STATE == S_NORMAL) && test_pressed()
+}
+
+pub fn settings_service_pressed() -> bool {
+    (STATE == S_NORMAL) && service_pressed()
+}
+
+pub fn settings_led_mode(mode: LedMode) {
+    LED_CURRENT_MODE = mode;
+    if STATE == S_NORMAL {
+        led_mode(LED_CURRENT_MODE);
+    }
+}
+
+pub fn settings_rapid_sync() {
+    for i in 1u8..8u8 {
+        let idx: u16 = i as u16;
+        SETTINGS.seq_bit[idx] = SETTINGS.seq_bit[idx] << 1u8;
+        if (SETTINGS.seq_bit[idx] & SETTINGS.seq_mask[idx]) == 0u8 {
+            SETTINGS.seq_bit[idx] = 1u8;
+        }
+        SETTINGS.seq_on[idx] = (SETTINGS.seq_pattern[idx] & SETTINGS.seq_bit[idx]) != 0u8;
+    }
+}
+
+pub fn settings_adjust_x(x_in: u16) -> u16 {
+    if x_in < ADJUST[AI_X_BASE] {
+        return 0u16;
+    }
+    let x: u16 = x_in -% ADJUST[AI_X_BASE];
+    let ax: u32 = (x as u32) * (ADJUST[AI_X_SCALE] as u32);
+    if ax > (639u32 << 16u32) {
+        return 639u16;
+    }
+    (ax >> 16u32) as u16
+}
+
+pub fn settings_adjust_y(y_in: u16) -> u16 {
+    if y_in < ADJUST[AI_Y_BASE] {
+        return 0u16;
+    }
+    let y: u16 = y_in -% ADJUST[AI_Y_BASE];
+    let ay: u32 = (y as u32) * (ADJUST[AI_Y_SCALE] as u32);
+    if ay > (959u32 << 16u32) {
+        return 959u16;
+    }
+    (ay >> 16u32) as u16
+}

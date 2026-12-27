@@ -1,0 +1,8 @@
+// Copyright 2026 Takashi Toyoshima <toyoshim@gmail.com>. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+target web : wasm32 {
+    space Data  @ 0x0400..0xFFFF;
+    space XData @ 0x0400..0xFFFF;
+}

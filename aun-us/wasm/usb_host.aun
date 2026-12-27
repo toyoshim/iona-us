@@ -1,0 +1,118 @@
+// Copyright 2026 Takashi Toyoshima <toyoshim@gmail.com>. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+use usb::*;
+
+pub const USE_HUB0: u8 = 0x01u8;
+pub const USE_HUB1: u8 = 0x02u8;
+
+pub enum UsbHostEventKind : u8 {
+    None = 0,
+    Disconnected = 1,
+    DeviceDesc = 2,
+    StringDesc = 3,
+    ConfigDesc = 4,
+    HidReportDesc = 5,
+    InData = 6,
+    HidReport = 7,
+}
+
+pub struct UsbHostEvent {
+    kind: UsbHostEventKind,
+    hub: u8,
+    arg: u8,
+    size: u16,
+}
+
+const TX_IDLE: u8 = 0u8;
+const TX_IN: u8 = 2u8;
+const TX_OUT: u8 = 3u8;
+
+extern "asm" {
+    fn iona_usb_out(ep: u8 in stack, ptr: u32 in stack, size: u8 in stack) -> bool in r0;
+    fn iona_usb_in(ep: u8 in stack, size: u8 in stack) -> bool in r0;
+}
+
+#[space(XData)]
+pub static mut UH_BUF: [u8; 1024] = [0u8; 1024];
+
+#[space(Data)]
+static mut TX_STATE: u8 = TX_IDLE;
+#[space(Data)]
+static mut PENDING_KIND: UsbHostEventKind = UsbHostEventKind::None;
+#[space(Data)]
+static mut PENDING_SIZE: u16 = 0u16;
+#[space(Data)]
+pub static mut HID_INTF: u8 = 0u8;
+
+pub fn wasm_queue_event(kind: UsbHostEventKind, size: u16) {
+    PENDING_KIND = kind;
+    PENDING_SIZE = size;
+}
+
+pub fn wasm_tx_complete(size: u8) {
+    if TX_STATE == TX_IN {
+        PENDING_KIND = UsbHostEventKind::InData;
+        PENDING_SIZE = size as u16;
+    }
+    TX_STATE = TX_IDLE;
+}
+
+pub fn usb_host_init(_flags: u8) {
+    TX_STATE = TX_IDLE;
+    PENDING_KIND = UsbHostEventKind::None;
+    PENDING_SIZE = 0u16;
+}
+
+pub fn usb_host_ready(_hub: u8) -> bool {
+    TX_STATE == TX_IDLE
+}
+
+pub fn usb_host_idle() -> bool {
+    TX_STATE == TX_IDLE
+}
+
+pub fn usb_host_set_hid_interface(_hub: u8, intf: u8) {
+    HID_INTF = if intf == 0xFFu8 { 0u8 } else { intf };
+}
+
+pub fn usb_host_setup(_hub: u8, _req: &UsbSetupReq, _data: &[u8]) -> bool {
+    true
+}
+
+pub fn usb_host_in(_hub: u8, ep: u8, size: u8) -> bool {
+    TX_STATE = TX_IN;
+    unsafe { iona_usb_in(ep, size) }
+}
+
+pub fn usb_host_in_data0(_hub: u8, _ep: u8, _size: u8) -> bool {
+    true
+}
+
+pub fn usb_host_out(_hub: u8, ep: u8, data: &[u8], size: u8) -> bool {
+    TX_STATE = TX_OUT;
+    for i in 0u8..size {
+        UH_BUF[i as u16] = data[i as u16];
+    }
+    unsafe { iona_usb_out(ep, addr_of(UH_BUF) as u32, size) }
+}
+
+pub fn usb_host_hid_get_report(_hub: u8, _rtype: u8, _id: u8, _size: u8) -> bool {
+    true
+}
+
+pub fn usb_host_hub_switch(_hub: u8, _address: u8) {}
+
+pub fn usb_host_poll_event(out_ev: &mut UsbHostEvent) -> bool {
+    if PENDING_KIND == UsbHostEventKind::None {
+        return false;
+    }
+    out_ev.kind = PENDING_KIND;
+    out_ev.hub = 0u8;
+    out_ev.arg = 0u8;
+    out_ev.size = PENDING_SIZE;
+    PENDING_KIND = UsbHostEventKind::None;
+    PENDING_SIZE = 0u16;
+    true
+}

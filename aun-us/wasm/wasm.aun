@@ -1,0 +1,109 @@
+// Copyright 2026 Takashi Toyoshima <toyoshim@gmail.com>. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+use controller::*;
+use hid::*;
+use hid_types::*;
+use settings::*;
+use usb_host::*;
+
+fn poll_once() {
+    let mut ev: HidEvent = HidEvent {
+        kind: HidEventKind::None,
+        hub: 0u8,
+        size: 0u16,
+    };
+    if hid_poll_event(&mut ev) {
+        if ev.kind == HidEventKind::Disconnected {
+            controller_reset_digital_map(ev.hub);
+        } else if ev.kind == HidEventKind::Report {
+            controller_update(0u8, &HID_INFO_0, &UH_BUF, ev.size);
+        }
+    }
+}
+
+pub fn iona_usb_host_check_device_desc(size: u16) {
+    wasm_queue_event(UsbHostEventKind::DeviceDesc, size);
+    poll_once();
+}
+
+pub fn iona_usb_host_check_configuration_desc(total_len: u16) -> u8 {
+    wasm_queue_event(UsbHostEventKind::ConfigDesc, total_len);
+    poll_once();
+    HID_INTF
+}
+
+pub fn iona_usb_host_check_hid_report_desc(size: u16) {
+    HID_INFO_0.report_desc_size = size;
+    wasm_queue_event(UsbHostEventKind::HidReportDesc, size);
+    poll_once();
+}
+
+pub fn iona_usb_host_check_hid_report(size: u16) {
+    wasm_queue_event(UsbHostEventKind::HidReport, size);
+    poll_once();
+}
+
+pub fn iona_poll() {
+    poll_once();
+}
+
+pub fn iona_transaction_complete(size: u8) {
+    wasm_tx_complete(size);
+    poll_once();
+}
+
+pub fn iona_get_communication_buffer() -> u32 {
+    addr_of(UH_BUF) as u32
+}
+
+pub fn iona_is_device_ready() -> bool {
+    HID_INFO_0.hid_state == HID_STATE_READY
+}
+
+pub fn iona_get_device_type() -> u8 {
+    HID_INFO_0.dev_type
+}
+
+pub fn iona_get_digital_states() -> u16 {
+    ((controller_data(1u8, 0u8, 0u8) as u16) << 8u16) | (controller_data(1u8, 1u8, 0u8) as u16)
+}
+
+pub fn iona_get_analog_state(index: u8) -> u16 {
+    controller_analog(index)
+}
+
+pub fn iona_init() {
+    SETTINGS = Settings { .. };
+    for i in 0u8..6u8 {
+        SETTINGS.analog_type[i as u16] = AT_ANALOG;
+        SETTINGS.analog_index[i as u16] = i;
+    }
+    for i in 0u8..16u8 {
+        let shift: u8 = if i == 12u8 {
+            1u8
+        } else if i == 13u8 {
+            0u8
+        } else if i >= 14u8 {
+            i
+        } else {
+            i +% 2u8
+        };
+        let base: u16 = (i as u16) * 4u16;
+        SETTINGS.digital_map[base +% 2u16] = if shift < 8u8 { 0x80u8 >> shift } else { 0u8 };
+        SETTINGS.digital_map[base +% 3u16] = ((0x8000u16 >> (shift as u16)) & 0xFFu16) as u8;
+    }
+    SETTINGS.seq_on[0] = true;
+    SETTINGS.seq_invert[0] = false;
+    SETTINGS.seq_pattern[0] = 0xFFu8;
+    SETTINGS.seq_bit[0] = 1u8;
+    SETTINGS.seq_mask[0] = 0xFFu8;
+
+    controller_reset();
+    hid_init(0u8);
+}
+
+pub fn main() {
+    iona_init();
+}

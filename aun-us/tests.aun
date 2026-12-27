@@ -1,0 +1,133 @@
+// Copyright 2026 Takashi Toyoshima <toyoshim@gmail.com>. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+use controller::*;
+use hid_types::*;
+use jvs_handler::*;
+use jvsio_types::*;
+use settings::*;
+
+#[test]
+fn test_analog_check_widths_and_polarity() {
+    let mut info: HidInfo = HidInfo { .. };
+    info.clear_fields();
+
+    // Unassigned axis returns 0x8000
+    let buf: [u8; 8] = [0x40u8, 0x00u8, 0xFFu8, 0x03u8, 0x34u8, 0x12u8, 0x00u8, 0x00u8];
+    assert!(analog_check(&info, &buf, 0u16, 0u8, false) == 0x8000u16);
+
+    // 8-bit unsigned
+    info.axis[0] = 0u16;
+    info.axis_size[0] = 8u8;
+    assert!(analog_check(&info, &buf, 0u16, 0u8, false) == 0x4000u16);
+    assert!(analog_check(&info, &buf, 0u16, 0u8, true) == 0xBF00u16);
+
+    // 8-bit signed (0x40 + 0x80 = 0xC0)
+    info.axis_sign[0] = true;
+    assert!(analog_check(&info, &buf, 0u16, 0u8, false) == 0xC000u16);
+
+    // 10-bit at bit 16 (bytes 2..3 = 0x03FF -> << 6 = 0xFFC0)
+    info.axis[1] = 16u16;
+    info.axis_size[1] = 10u8;
+    assert!(analog_check(&info, &buf, 0u16, 1u8, false) == 0xFFC0u16);
+
+    // 16-bit at bit 32 (bytes 4..5 = 0x1234)
+    info.axis[2] = 32u16;
+    info.axis_size[2] = 16u8;
+    assert!(analog_check(&info, &buf, 0u16, 2u8, false) == 0x1234u16);
+    assert!(analog_check(&info, &buf, 0u16, 2u8, true) == 0xEDCBu16);
+}
+
+#[test]
+fn test_controller_hat_buttons_rapid_and_gear() {
+    SETTINGS = Settings { .. };
+    SETTINGS.seq_pattern[0] = 0xFFu8;
+    SETTINGS.seq_bit[0] = 1u8;
+    SETTINGS.seq_mask[0] = 0xFFu8;
+    SETTINGS.seq_invert[0] = false;
+    SETTINGS.seq_on[0] = true;
+
+    // Map hub 0 Up (idx 0) -> line 0 bit 5 (0x20), Right (idx 3) -> line 0 bit 2 (0x04)
+    SETTINGS.digital_map[0] = 0x20u8;
+    SETTINGS.digital_map[12] = 0x04u8;
+    // Map hub 0 Button 0 (idx 4) -> line 0 bit 1 (0x02)
+    SETTINGS.digital_map[16] = 0x02u8;
+    // Enable sequential gear on hub 0: button 1 = gear up (1), button 2 = gear down (2)
+    SETTINGS.gear_sequence_support[0] = true;
+    SETTINGS.gear_control[1] = 1u8;
+    SETTINGS.gear_control[2] = 2u8;
+
+    controller_reset();
+
+    let mut info: HidInfo = HidInfo { .. };
+    info.clear_fields();
+    info.hid_state = HID_STATE_READY;
+    info.dev_type = HID_TYPE_GENERIC;
+    info.hat = 0u16;
+    info.button[0] = 8u16;
+    info.button[1] = 9u16;
+    info.button[2] = 10u16;
+
+    // Hat = 1 (Up + Right), Button 0 pressed, Gear starts at 1 (0xA0 on line 1)
+    let report1: [u8; 4] = [0x01u8, 0x01u8, 0x00u8, 0x00u8];
+    controller_update(0u8, &info, &report1, 4u16);
+    assert!(controller_data(0u8, 0u8, 0u8) == (0x20u8 | 0x04u8 | 0x02u8));
+    assert!(controller_data(0u8, 1u8, 0u8) == 0xA0u8);
+
+    // Press gear up (button 1) -> gear 2 (0x60 on line 1)
+    let report2: [u8; 4] = [0x08u8, 0x02u8, 0x00u8, 0x00u8];
+    controller_update(0u8, &info, &report2, 4u16);
+    assert!(controller_data(0u8, 1u8, 0u8) == 0x60u8);
+}
+
+#[test]
+fn test_controller_mahjong_keyboard() {
+    controller_reset();
+    let mut info: HidInfo = HidInfo { .. };
+    info.clear_fields();
+    info.hid_state = HID_STATE_READY;
+    info.dev_type = HID_TYPE_KEYBOARD;
+
+    // Ctrl (Kan -> [0]|=0x04), Key A (0x04 -> [0]|=0x80), Key 1 (0x1E -> [0]|=0x02), Key 5 (0x22 -> Coin)
+    let kbd: [u8; 8] = [0x01u8, 0x00u8, 0x04u8, 0x1Eu8, 0x22u8, 0x00u8, 0x00u8, 0x00u8];
+    let prev_coin: u8 = controller_coin(0u8);
+    controller_update(0u8, &info, &kbd, 8u16);
+    assert!(controller_data(0u8, 0u8, 0x40u8) == (0x80u8 | 0x04u8 | 0x02u8));
+    assert!(controller_coin(0u8) == prev_coin +% 1u8);
+}
+
+#[test]
+fn test_jvs_handler_io_id_and_coins() {
+    SETTINGS = Settings { .. };
+    SETTINGS.id = IT_SEGA;
+    controller_reset();
+    controller_coin_set(0u8, 0u8);
+    controller_coin_set(1u8, 0u8);
+
+    // K_CMD_IO_ID should return K_REPORT_OK + "SEGA ...ver3.00" + 0x00
+    JVS_TX_REPORT_SIZE = 0u8;
+    let cmd_id: [u8; 1] = [K_CMD_IO_ID];
+    assert!(jvs_handler_receive_command(0u8, &cmd_id, 0u8, 1u8, true));
+    assert!(JVS_TX_DATA[3] == K_REPORT_OK);
+    // "SEGA ENTERPRISES,LTD.compat;MP07-IONA-US;ver3.00" is 48 bytes -> +1 report +1 NUL = 50
+    assert!(JVS_TX_REPORT_SIZE == 50u8);
+    assert!(JVS_TX_DATA[48] == b'3');
+    assert!(JVS_TX_DATA[49] == b'.');
+    assert!(JVS_TX_DATA[50] == b'0');
+    assert!(JVS_TX_DATA[51] == b'0');
+    assert!(JVS_TX_DATA[52] == 0x00u8);
+
+    // Test speculative coin add + rollback
+    let cmd_add: [u8; 4] = [K_CMD_COIN_ADD, 1u8, 0u8, 5u8];
+    JVS_TX_REPORT_SIZE = 0u8;
+    assert!(jvs_handler_receive_command(0u8, &cmd_add, 0u8, 4u8, false));
+    assert!(controller_coin(0u8) == 5u8);
+    jvs_handler_rollback();
+    assert!(controller_coin(0u8) == 0u8);
+
+    // Commit coin add
+    JVS_TX_REPORT_SIZE = 0u8;
+    assert!(jvs_handler_receive_command(0u8, &cmd_add, 0u8, 4u8, true));
+    assert!(controller_coin(0u8) == 5u8);
+}

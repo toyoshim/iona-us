@@ -1,0 +1,35 @@
+// Copyright 2026 Takashi Toyoshima <toyoshim@gmail.com>. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+pub const AT_NONE: u8 = 0u8;
+pub const AT_DIGITAL: u8 = 1u8;
+pub const AT_ANALOG: u8 = 2u8;
+pub const AT_ROTARY: u8 = 3u8;
+pub const AT_SCREEN: u8 = 4u8;
+
+pub struct Settings {
+    analog_type: [u8; 12],
+    analog_index: [u8; 12],
+    analog_polarity: [bool; 12],
+    digital_map: [u8; 128],
+    rapid_fire: [u8; 24],
+    seq_pattern: [u8; 8],
+    seq_bit: [u8; 8],
+    seq_mask: [u8; 8],
+    seq_invert: [bool; 8],
+    seq_on: [bool; 8],
+    gear_sequence_support: [bool; 2],
+    gear_control: [u8; 24],
+}
+
+#[space(XData)]
+pub static mut SETTINGS: Settings = Settings { .. };
+
+pub fn settings_test_pressed() -> bool {
+    false
+}
+
+pub fn settings_service_pressed() -> bool {
+    false
+}

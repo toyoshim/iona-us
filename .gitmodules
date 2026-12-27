@@ -4,3 +4,11 @@
 [submodule "chlib"]
 	path = chlib
 	url = https://github.com/toyoshim/chlib.git
+[submodule "aun-chlib"]
+	path = aun-chlib
+	url = https://github.com/toyoshim/chlib.git
+	branch = main
+[submodule "aun-jvsio"]
+	path = aun-jvsio
+	url = https://github.com/toyoshim/jvsio.git
+	branch = main

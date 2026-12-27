@@ -1,0 +1,412 @@
+// Copyright 2026 Takashi Toyoshima <toyoshim@gmail.com>. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+use hid_types::*;
+use settings::*;
+
+const MODE_NORMAL: u8 = 0u8;
+const MODE_MAHJONG: u8 = 1u8;
+
+#[space(XData)]
+static mut TEST_SW: bool = false;
+#[space(XData)]
+static mut SERVICE_SW: bool = false;
+#[space(XData)]
+static mut COIN_SW: [u8; 2] = [0u8, 0u8];
+#[space(XData)]
+static mut COIN: [u8; 2] = [0u8, 0u8];
+#[space(XData)]
+static mut MAHJONG: [u8; 4] = [0u8, 0u8, 0u8, 0u8];
+
+#[space(XData)]
+static mut DIGITAL_MAP: [u8; 8] = [0u8; 8];
+
+#[space(XData)]
+static mut ANALOG: [u16; 8] = [0u16; 8];
+#[space(XData)]
+static mut ROTARY: [u16; 2] = [0u16; 2];
+#[space(XData)]
+static mut SCREEN: [u16; 4] = [0u16; 4];
+#[space(XData)]
+static mut GEAR_SEQUENCE: [u8; 2] = [1u8, 1u8];
+#[space(XData)]
+static mut GEAR_UPDOWN: [u8; 2] = [0u8, 0u8];
+#[space(XData)]
+static mut MODE: u8 = MODE_NORMAL;
+
+fn button_check(index: u16, data: &[u8], base: u16) -> bool {
+    if index == 0xFFFFu16 {
+        return false;
+    }
+    let byte: u16 = index >> 3u16;
+    let bit: u8 = (index & 7u16) as u8;
+    (data[base +% byte] & (1u8 << bit)) != 0u8
+}
+
+pub fn analog_check(info: &HidInfo, data: &[u8], base: u16, index: u8, polarity: bool) -> u16 {
+    let idx: u16 = index as u16;
+    let axis: u16 = info.axis[idx];
+    if axis == 0xFFFFu16 {
+        return 0x8000u16;
+    }
+    let sz: u8 = info.axis_size[idx];
+    let shift: u8 = info.axis_shift[idx];
+    let sign: bool = info.axis_sign[idx];
+    let inv: bool = info.axis_polarity[idx] != polarity;
+    if sz == 8u8 {
+        let mut v: u8 = data[base +% (axis >> 3u16)];
+        v = v << shift;
+        if sign {
+            v = v +% 0x80u8;
+        }
+        if inv {
+            v = 0xFFu8 -% v;
+        }
+        return (v as u16) << 8u16;
+    } else if sz == 10u8 || sz == 12u8 {
+        let byte_index: u16 = base +% (axis >> 3u16);
+        let l: u16 = data[byte_index] as u16;
+        let h: u16 = data[byte_index +% 1u16] as u16;
+        let mut v: u16 = (((h << 8u16) | l) >> (axis & 7u16)) << ((16u8 -% sz) as u16);
+        v = v << (shift as u16);
+        if sign {
+            v = v +% 0x8000u16;
+        }
+        if inv {
+            v = 0xFFFFu16 -% v;
+        }
+        return v;
+    } else if sz == 16u8 {
+        let byte_index: u16 = base +% (axis >> 3u16);
+        let mut v: u16 = (data[byte_index] as u16) | ((data[byte_index +% 1u16] as u16) << 8u16);
+        v = v << (shift as u16);
+        if sign {
+            v = v +% 0x8000u16;
+        }
+        if inv {
+            v = 0xFFFFu16 -% v;
+        }
+        return v;
+    }
+    0x8000u16
+}
+
+fn mahjong_update(data: &[u8]) {
+    for i in 0u16..4u16 {
+        MAHJONG[i] = 0u8;
+    }
+    if (data[0] & 0x11u8) != 0u8 {
+        // Ctrl: Kan
+        MAHJONG[0] = MAHJONG[0] | 0x04u8;
+    }
+    if (data[0] & 0x22u8) != 0u8 {
+        // Shift: Reach
+        MAHJONG[1] = MAHJONG[1] | 0x04u8;
+    }
+    if (data[0] & 0x44u8) != 0u8 {
+        // Alt: Pon
+        MAHJONG[3] = MAHJONG[3] | 0x08u8;
+    }
+    let mut coin_key: bool = false;
+    for i in 2u16..8u16 {
+        let k: u8 = data[i];
+        if 0x04u8 <= k && k <= 0x07u8 {
+            // A-D
+            let idx: u16 = (k -% 0x04u8) as u16;
+            MAHJONG[idx] = MAHJONG[idx] | 0x80u8;
+        } else if 0x08u8 <= k && k <= 0x0Bu8 {
+            // E-H
+            let idx: u16 = (k -% 0x08u8) as u16;
+            MAHJONG[idx] = MAHJONG[idx] | 0x20u8;
+        } else if 0x0Cu8 <= k && k <= 0x0Fu8 {
+            // I-L
+            let idx: u16 = (k -% 0x0Cu8) as u16;
+            MAHJONG[idx] = MAHJONG[idx] | 0x10u8;
+        } else if 0x10u8 <= k && k <= 0x11u8 {
+            // M-N
+            let idx: u16 = (k -% 0x10u8) as u16;
+            MAHJONG[idx] = MAHJONG[idx] | 0x08u8;
+        } else if k == 0x2Cu8 {
+            // Space: Chi
+            MAHJONG[2] = MAHJONG[2] | 0x08u8;
+        } else if k == 0x1Du8 {
+            // Z: Ron
+            MAHJONG[2] = MAHJONG[2] | 0x04u8;
+        } else if k == 0x1Eu8 {
+            // 1: Start
+            MAHJONG[0] = MAHJONG[0] | 0x02u8;
+        } else if k == 0x22u8 {
+            // 5: Coin
+            coin_key = true;
+        }
+    }
+    COIN_SW[0] = (COIN_SW[0] << 1u8) | (if coin_key { 1u8 } else { 0u8 });
+    if (COIN_SW[0] & 3u8) == 1u8 {
+        COIN[0] = COIN[0] +% 1u8;
+    }
+}
+
+pub fn controller_reset_digital_map(player: u8) {
+    let base: u16 = (player as u16) * 4u16;
+    for i in 0u16..4u16 {
+        DIGITAL_MAP[base +% i] = 0u8;
+    }
+}
+
+fn update_digital_map(dst_player: u8, src_hub: u8, src_btn: u8, pressed: bool) {
+    if !pressed {
+        return;
+    }
+    let dst_base: u16 = (dst_player as u16) * 4u16;
+    let src_base: u16 = (((src_hub as u16) * 16u16) +% (src_btn as u16)) * 4u16;
+    for i in 0u16..4u16 {
+        DIGITAL_MAP[dst_base +% i] = DIGITAL_MAP[dst_base +% i] | SETTINGS.digital_map[src_base +% i];
+    }
+}
+
+pub fn controller_reset() {
+    for p in 0u8..2u8 {
+        controller_reset_digital_map(p);
+        GEAR_SEQUENCE[p as u16] = 1u8;
+        GEAR_UPDOWN[p as u16] = 0u8;
+    }
+    for i in 0u16..8u16 {
+        ANALOG[i] = 0u16;
+    }
+    for i in 0u16..2u16 {
+        ROTARY[i] = 0u16;
+    }
+    for i in 0u16..4u16 {
+        SCREEN[i] = 0u16;
+    }
+}
+
+pub fn controller_update(hub: u8, info: &HidInfo, data: &[u8], size: u16) {
+    controller_reset_digital_map(hub);
+
+    if info.hid_state != HID_STATE_READY {
+        return;
+    }
+
+    if info.dev_type == HID_TYPE_KEYBOARD {
+        if size == 8u16 {
+            MODE = MODE_MAHJONG;
+            mahjong_update(data);
+        }
+        return;
+    } else if MODE == MODE_MAHJONG {
+        MODE = MODE_NORMAL;
+    }
+
+    let mut base: u16 = 0u16;
+    if info.report_id != 0u8 {
+        if info.report_id != data[0] {
+            return;
+        }
+        base = 1u16;
+    }
+
+    let mut u: bool = button_check(info.dpad[0], data, base);
+    let mut d: bool = button_check(info.dpad[1], data, base);
+    let mut l: bool = button_check(info.dpad[2], data, base);
+    let mut r: bool = button_check(info.dpad[3], data, base);
+
+    let mut alt_digital: u8 = 0u8;
+    for i in 0u8..6u8 {
+        let ai: u16 = ((hub as u16) * 6u16) +% (i as u16);
+        let atype: u8 = SETTINGS.analog_type[ai];
+        if atype == AT_NONE {
+            continue;
+        }
+        let aindex: u8 = SETTINGS.analog_index[ai];
+        let value: u16 = analog_check(info, data, base, i, SETTINGS.analog_polarity[ai]);
+        if atype == AT_DIGITAL {
+            if aindex == 0u8 {
+                if value < 0x6000u16 { l = true; }
+                if value > 0xA000u16 { r = true; }
+            } else if aindex == 1u8 {
+                if value < 0x6000u16 { u = true; }
+                if value > 0xA000u16 { d = true; }
+            } else if aindex == 2u8 {
+                if value < 0x6000u16 {
+                    alt_digital = alt_digital | 4u8;
+                } else if value > 0xA000u16 {
+                    alt_digital = alt_digital | 8u8;
+                }
+            } else if aindex == 3u8 {
+                if value < 0x6000u16 {
+                    alt_digital = alt_digital | 1u8;
+                } else if value > 0xA000u16 {
+                    alt_digital = alt_digital | 2u8;
+                }
+            }
+        } else if atype == AT_ANALOG {
+            ANALOG[aindex as u16] = value;
+        } else if atype == AT_ROTARY {
+            ROTARY[aindex as u16] = value;
+        } else if atype == AT_SCREEN {
+            SCREEN[aindex as u16] = value;
+        }
+    }
+
+    if info.hat != 0xFFFFu16 {
+        let byte: u16 = info.hat >> 3u16;
+        let bit: u8 = (info.hat & 7u16) as u8;
+        let hat: u8 = (data[base +% byte] >> bit) & 0x0Fu8;
+        match hat {
+            0u8 => { u = true; }
+            1u8 => { u = true; r = true; }
+            2u8 => { r = true; }
+            3u8 => { r = true; d = true; }
+            4u8 => { d = true; }
+            5u8 => { d = true; l = true; }
+            6u8 => { l = true; }
+            7u8 => { l = true; u = true; }
+            _ => {}
+        }
+    }
+
+    update_digital_map(hub, hub, 0u8, u);
+    update_digital_map(hub, hub, 1u8, d);
+    update_digital_map(hub, hub, 2u8, l);
+    update_digital_map(hub, hub, 3u8, r);
+    if alt_digital != 0u8 {
+        let alt_hub: u8 = (hub +% 1u8) & 1u8;
+        update_digital_map(hub, alt_hub, 0u8, (alt_digital & 1u8) != 0u8);
+        update_digital_map(hub, alt_hub, 1u8, (alt_digital & 2u8) != 0u8);
+        update_digital_map(hub, alt_hub, 2u8, (alt_digital & 4u8) != 0u8);
+        update_digital_map(hub, alt_hub, 3u8, (alt_digital & 8u8) != 0u8);
+    }
+
+    for i in 0u8..12u8 {
+        let r_idx: u16 = ((hub as u16) * 12u16) +% (i as u16);
+        let rf: u16 = SETTINGS.rapid_fire[r_idx] as u16;
+        let active: bool = SETTINGS.seq_on[rf] && button_check(info.button[i as u16], data, base);
+        let pressed: bool = active != SETTINGS.seq_invert[rf];
+        update_digital_map(hub, hub, 4u8 +% i, pressed);
+    }
+
+    if SETTINGS.gear_sequence_support[hub as u16] {
+        let mut current_gear_updown: u8 = 0u8;
+        for i in 0u8..12u8 {
+            let g_idx: u16 = ((hub as u16) * 12u16) +% (i as u16);
+            let gc: u8 = SETTINGS.gear_control[g_idx];
+            if gc == 0u8 {
+                continue;
+            }
+            if button_check(info.button[i as u16], data, base) {
+                current_gear_updown = gc;
+            }
+        }
+        let h_idx: u16 = hub as u16;
+        if GEAR_UPDOWN[h_idx] != current_gear_updown {
+            GEAR_UPDOWN[h_idx] = current_gear_updown;
+            if current_gear_updown == 1u8 {
+                if GEAR_SEQUENCE[h_idx] < 6u8 {
+                    GEAR_SEQUENCE[h_idx] = GEAR_SEQUENCE[h_idx] +% 1u8;
+                }
+            } else if current_gear_updown == 2u8 {
+                if GEAR_SEQUENCE[h_idx] > 0u8 {
+                    GEAR_SEQUENCE[h_idx] = GEAR_SEQUENCE[h_idx] -% 1u8;
+                }
+            }
+        }
+        let dm1: u16 = (h_idx * 4u16) +% 1u16;
+        match GEAR_SEQUENCE[h_idx] {
+            1u8 => { DIGITAL_MAP[dm1] = DIGITAL_MAP[dm1] | 0xA0u8; } // [1]
+            2u8 => { DIGITAL_MAP[dm1] = DIGITAL_MAP[dm1] | 0x60u8; } // [2]
+            3u8 => { DIGITAL_MAP[dm1] = DIGITAL_MAP[dm1] | 0x80u8; } // [3]
+            4u8 => { DIGITAL_MAP[dm1] = DIGITAL_MAP[dm1] | 0x40u8; } // [4]
+            5u8 => { DIGITAL_MAP[dm1] = DIGITAL_MAP[dm1] | 0x90u8; } // [5]
+            6u8 => { DIGITAL_MAP[dm1] = DIGITAL_MAP[dm1] | 0x50u8; } // [6]
+            _ => {}                                                   // [N]
+        }
+    }
+
+    let h_idx: u16 = hub as u16;
+    let coin_bit: u8 = (DIGITAL_MAP[h_idx * 4u16] >> 6u8) & 1u8;
+    COIN_SW[h_idx] = (COIN_SW[h_idx] << 1u8) | coin_bit;
+    if (COIN_SW[h_idx] & 3u8) == 1u8 {
+        COIN[h_idx] = COIN[h_idx] +% 1u8;
+    }
+}
+
+pub fn controller_poll() {
+    SERVICE_SW = settings_service_pressed();
+    TEST_SW = settings_test_pressed();
+}
+
+pub fn controller_head() -> u8 {
+    if TEST_SW { 0x80u8 } else { 0u8 }
+}
+
+pub fn controller_data(player: u8, index: u8, gpout: u8) -> u8 {
+    if MODE == MODE_MAHJONG {
+        let service: u8 = if SERVICE_SW { 0x40u8 } else { 0u8 };
+        if gpout == 0x40u8 {
+            return MAHJONG[0] | service;
+        }
+        if gpout == 0x20u8 {
+            return MAHJONG[1] | service;
+        }
+        if gpout == 0x10u8 {
+            return MAHJONG[2] | service;
+        }
+        if gpout == 0x80u8 || gpout == 0x08u8 {
+            return MAHJONG[3] | service;
+        }
+        return service;
+    }
+    let line: u8 = (player << 1u8) +% index;
+    if line >= 4u8 {
+        return 0u8;
+    }
+    let line_idx: u16 = line as u16;
+    let mut data: u8 = DIGITAL_MAP[line_idx] | DIGITAL_MAP[4u16 +% line_idx];
+    if line == 0u8 {
+        data = data & (0x40u8 ^ 0xFFu8);
+        if player == 0u8 && SERVICE_SW {
+            data = data | 0x40u8;
+        }
+    }
+    data
+}
+
+pub fn controller_coin(player: u8) -> u8 {
+    COIN[player as u16]
+}
+
+pub fn controller_analog(index: u8) -> u16 {
+    if index < 8u8 {
+        return ANALOG[index as u16];
+    }
+    0x8000u16
+}
+
+pub fn controller_rotary(index: u8) -> u16 {
+    if index < 2u8 {
+        return ROTARY[index as u16];
+    }
+    0x8000u16
+}
+
+pub fn controller_screen(index: u8, axis: u8) -> u16 {
+    let screen_index: u8 = (index << 1u8) +% axis;
+    if screen_index < 4u8 {
+        return SCREEN[screen_index as u16];
+    }
+    0x8000u16
+}
+
+pub fn controller_coin_add(player: u8, add: u8) {
+    COIN[player as u16] = COIN[player as u16] +% add;
+}
+
+pub fn controller_coin_sub(player: u8, sub: u8) {
+    COIN[player as u16] = COIN[player as u16] -% sub;
+}
+
+pub fn controller_coin_set(player: u8, value: u8) {
+    COIN[player as u16] = value;
+}

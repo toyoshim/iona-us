@@ -1,0 +1,29 @@
+# Copyright 2026 Takashi Toyoshima <toyoshim@gmail.com>. All rights reserved.
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+sources = [
+    "../aun-chlib/src/ch559_target.aun",
+    "../aun-chlib/src/io.aun",
+    "../aun-chlib/src/ch559.aun",
+    "../aun-chlib/src/gpio.aun",
+    "../aun-chlib/src/serial.aun",
+    "../aun-chlib/src/timer3.aun",
+    "../aun-chlib/src/adc.aun",
+    "../aun-chlib/src/led.aun",
+    "../aun-chlib/src/pwm1.aun",
+    "../aun-chlib/src/usb/hid/hid_types.aun",
+    "../aun-jvsio/src/jvsio_types.aun",
+    "soft485.aun",
+    "settings.aun",
+    "controller.aun",
+    "client.aun",
+    "jvs_handler.aun",
+    "jvsio_client.aun",
+    "../aun-jvsio/src/jvsio_common.aun",
+    "../aun-jvsio/src/jvsio_node.aun",
+]
+
+test_sources = [
+    "tests.aun",
+]

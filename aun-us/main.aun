@@ -1,0 +1,75 @@
+// Copyright 2026 Takashi Toyoshima <toyoshim@gmail.com>. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+use ch559::*;
+use client::*;
+use controller::*;
+use hid::*;
+use hid_types::*;
+use jvs_handler::*;
+use jvsio_types::*;
+use jvsio_node::*;
+use led::*;
+use settings::*;
+use timer3::*;
+use usb_host::*;
+
+pub fn main() {
+    ch559_initialize();
+
+    settings_init();
+    controller_reset();
+
+    delay_ms(30u32);
+
+    client_init();
+    jvsio_node_init(1u8);
+
+    hid_init(USE_HUB1 | USE_HUB0);
+
+    jvs_print_current_id();
+
+    let mut rapid_fire_msec: u16 = timer3_tick_msec();
+
+    loop {
+        jvsio_node_run(true);
+        if !jvsio_node_is_busy() {
+            if !timer3_tick_msec_between(rapid_fire_msec, rapid_fire_msec +% 16u16) {
+                rapid_fire_msec = timer3_tick_msec();
+                if client_get_current_speed() != JvsCommSupMode::Mode115200 {
+                    // JVS Dash relies on timer to run autofire logic.
+                    settings_rapid_sync();
+                }
+            }
+
+            let mut ev: HidEvent = HidEvent {
+                kind: HidEventKind::None,
+                hub: 0u8,
+                size: 0u16,
+            };
+            if hid_poll_event(&mut ev) {
+                if ev.kind == HidEventKind::Detected {
+                    led_oneshot(LedShot::PulseOnce);
+                } else if ev.kind == HidEventKind::Disconnected {
+                    controller_reset_digital_map(ev.hub);
+                } else if ev.kind == HidEventKind::Report {
+                    if ev.hub == 0u8 {
+                        controller_update(0u8, &HID_INFO_0, &UH_BUF, ev.size);
+                    } else {
+                        controller_update(1u8, &HID_INFO_1, &UH_BUF, ev.size);
+                    }
+                }
+            }
+
+            let adj_data: u8 = (controller_data(0u8, 0u8, 0u8) & 0x03u8) | controller_data(0u8, 1u8, 0u8);
+            let adj_x: u16 = controller_screen(0u8, 0u8);
+            let adj_y: u16 = controller_screen(0u8, 1u8);
+            if settings_poll(adj_data != 0u8, adj_x, adj_y) {
+                controller_reset();
+            }
+            controller_poll();
+        }
+        client_poll();
+    }
+}

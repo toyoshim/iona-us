@@ -1,0 +1,104 @@
+// Copyright 2026 Takashi Toyoshima <toyoshim@gmail.com>. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+use ch559::*;
+use flash::*;
+use gpio::*;
+use hid::*;
+use led::*;
+use serial::*;
+use usb_host::*;
+
+const LOG_DATA_SIZE: u16 = 1020u16; // 1024 - 4 ("IONL" magic header at flash offset 0..4)
+const FLASH_MAGIC_IONL: u32 = 0x4C4E_4F49u32; // "IONL" little-endian
+
+#[space(XData)]
+static mut LOG_BUF: [u8; 1020] = [0u8; 1020];
+#[space(Data)]
+static mut LOG_WPTR: u16 = 0u16;
+
+fn log_putc(data: u8) {
+    if LOG_WPTR == LOG_DATA_SIZE {
+        return;
+    }
+    LOG_BUF[LOG_WPTR] = data;
+    LOG_WPTR = LOG_WPTR +% 1u16;
+    if LOG_WPTR == LOG_DATA_SIZE {
+        led_mode(LedMode::On);
+    }
+}
+
+#[override(usb_host_log_send)]
+fn on_usb_host_log_send(ep: u8, pid: u8, size: u8, buf: &[u8]) {
+    log_putc(1u8);
+    log_putc(ep);
+    log_putc(pid);
+    log_putc(size);
+    for i in 0u8..size {
+        log_putc(buf[i as u16]);
+    }
+}
+
+#[override(usb_host_log_recv)]
+fn on_usb_host_log_recv(ep: u8, pid: u8, size: u8, buf: &[u8]) {
+    log_putc(2u8);
+    log_putc(ep);
+    log_putc(pid);
+    log_putc(size);
+    for i in 0u8..size {
+        log_putc(buf[i as u16]);
+    }
+}
+
+#[override(usb_host_log_stall)]
+fn on_usb_host_log_stall() {
+    log_putc(3u8);
+}
+
+#[override(usb_host_log_nak)]
+fn on_usb_host_log_nak() {
+    log_putc(4u8);
+}
+
+pub fn main() {
+    ch559_initialize();
+
+    led_init(1u8, 5u8, Level::Low);
+    let _ok: bool = flash_init(FLASH_MAGIC_IONL, true);
+    LOG_WPTR = 0u16;
+
+    pin_mode(4u8, 6u8, PinMode::InputPullup);
+
+    delay_ms(30u32);
+
+    hid_init(USE_HUB1);
+
+    serial_println("logging ready");
+    led_mode(LedMode::Blink);
+
+    loop {
+        let mut ev: HidEvent = HidEvent {
+            kind: HidEventKind::None,
+            hub: 0u8,
+            size: 0u16,
+        };
+        if hid_poll_event(&mut ev) {
+            if ev.kind == HidEventKind::Detected {
+                led_oneshot(LedShot::PulseOnce);
+            }
+        }
+        led_poll();
+        if digital_read(4u8, 6u8) == Level::Low {
+            break;
+        }
+    }
+
+    log_putc(0u8);
+    if flash_write(4u16, &LOG_BUF) {
+        serial_println("upload ready");
+        led_mode(LedMode::Off);
+        led_poll();
+        run_bootloader();
+    }
+}

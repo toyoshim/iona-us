@@ -1,0 +1,20 @@
+// Copyright 2026 Takashi Toyoshima <toyoshim@gmail.com>. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+extern "asm" {
+    fn wasm_timer3_tick_raw() -> u16 in r0;
+}
+
+pub fn timer3_tick_raw() -> u16 {
+    unsafe { wasm_timer3_tick_raw() }
+}
+
+pub fn timer3_tick_raw_between(begin: u16, end: u16) -> bool {
+    let now: u16 = timer3_tick_raw();
+    if begin < end {
+        begin < now && now < end
+    } else {
+        end < now || now < begin
+    }
+}

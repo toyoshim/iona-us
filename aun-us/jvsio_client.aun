@@ -1,0 +1,59 @@
+// Copyright 2026 Takashi Toyoshima <toyoshim@gmail.com>. All rights reserved.
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+use client::*;
+use jvs_handler::*;
+use jvsio_types::*;
+
+pub fn jvsio_client_is_data_available() -> bool {
+    client_is_data_available()
+}
+
+pub fn jvsio_client_will_send() {
+    client_will_send();
+}
+
+pub fn jvsio_client_will_receive() {
+    client_will_receive();
+}
+
+pub fn jvsio_client_send(data: u8) {
+    client_send(data);
+}
+
+pub fn jvsio_client_receive() -> u8 {
+    client_receive()
+}
+
+pub fn jvsio_client_dump(s: &const [u8], data: &[u8], base: u8, len: u8) {
+    client_dump(s, data, base, len);
+}
+
+pub fn jvsio_client_is_sense_ready() -> bool {
+    client_is_sense_ready()
+}
+
+pub fn jvsio_client_set_comm_sup_mode(mode: JvsCommSupMode, dryrun: bool) -> bool {
+    client_set_comm_sup_mode(mode, dryrun)
+}
+
+pub fn jvsio_client_set_sense(ready: bool) {
+    client_set_sense(ready);
+}
+
+pub fn jvsio_client_set_led(ready: bool) {
+    client_set_led(ready);
+}
+
+pub fn jvsio_client_delay_microseconds(usec: u16) {
+    client_delay_microseconds(usec);
+}
+
+pub fn jvsio_client_rollback() {
+    jvs_handler_rollback();
+}
+
+pub fn jvsio_client_receive_command(node: u8, data: &[u8], base: u8, len: u8, commit: bool) -> bool {
+    jvs_handler_receive_command(node, data, base, len, commit)
+}

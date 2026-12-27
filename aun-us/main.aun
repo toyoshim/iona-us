@@ -15,78 +15,7 @@ use settings::*;
 use timer3::*;
 use usb_host::*;
 
-// TODO(https://github.com/toyoshim-i/aun/issues/965): Remove this workaround
-// once aun-mcs51 zero-initializes BSS in __aun_start.
-// On first entry to main(), zero IRAM (0x08..0xDF) and XRAM (0x0000..0x17FB),
-// set a 4-byte sentinel at unused XRAM 0x17FC..0x17FF, and jump back to
-// __aun_start so non-zero Data/XData initializers are re-applied cleanly.
-extern "asm" {
-    fn iona_clear_bss_once();
-}
-
-#[export_name = "_iona_clear_bss_once"]
-#[naked]
-pub unsafe fn asm_iona_clear_bss_once() {
-    asm!(
-        "mov dptr, #0x17FC",
-        "movx a, @dptr",
-        "cjne a, #0xA5, _bss_do_clear",
-        "inc dptr",
-        "movx a, @dptr",
-        "cjne a, #0x5A, _bss_do_clear",
-        "inc dptr",
-        "movx a, @dptr",
-        "cjne a, #0x3C, _bss_do_clear",
-        "inc dptr",
-        "movx a, @dptr",
-        "cjne a, #0xC3, _bss_do_clear",
-        // Clear sentinel so soft resets also re-zero RAM
-        "mov dptr, #0x17FC",
-        "clr a",
-        "movx @dptr, a",
-        "inc dptr",
-        "movx @dptr, a",
-        "inc dptr",
-        "movx @dptr, a",
-        "inc dptr",
-        "movx @dptr, a",
-        "ret",
-        "_bss_do_clear:",
-        // Zero IRAM 0x08..0xDF
-        "mov r0, #0x08",
-        "clr a",
-        "_bss_iram_loop:",
-        "mov @r0, a",
-        "inc r0",
-        "cjne r0, #0xE0, _bss_iram_loop",
-        // Zero XRAM 0x0000..0x17FB
-        "mov dptr, #0x0000",
-        "_bss_xram_loop:",
-        "clr a",
-        "movx @dptr, a",
-        "inc dptr",
-        "mov a, dph",
-        "cjne a, #0x17, _bss_xram_loop",
-        "mov a, dpl",
-        "cjne a, #0xFC, _bss_xram_loop",
-        // Write sentinel at 0x17FC..0x17FF
-        "mov a, #0xA5",
-        "movx @dptr, a",
-        "inc dptr",
-        "mov a, #0x5A",
-        "movx @dptr, a",
-        "inc dptr",
-        "mov a, #0x3C",
-        "movx @dptr, a",
-        "inc dptr",
-        "mov a, #0xC3",
-        "movx @dptr, a",
-        "ljmp __aun_start"
-    );
-}
-
 pub fn main() {
-    unsafe { iona_clear_bss_once(); }
     ch559_initialize();
 
     settings_init();

@@ -22,9 +22,9 @@ But if sellers respect the original project, please consider to support the proj
 
 | Target | C (`us/`) | Aun (`aun-us/`) | Delta |
 | :--- | ---: | ---: | ---: |
-| `iona.bin` (CH559 main firmware) | 52,015 B | **48,919 B** | **-3,096 B (-6.0%)** |
-| `logger.bin` (CH559 USB logger) | 35,345 B | **32,025 B** | **-3,320 B (-9.4%)** |
-| `iona.wasm` (WebAssembly) | 19,525 B (`docs/iona.wasm`, Emscripten) | 27,039 B (`aun-wasm`, standalone) | +7,514 B (+38.5%) |
+| `iona.bin` (CH559 main firmware) | 52,015 B | **49,364 B** | **-2,651 B (-5.1%)** |
+| `logger.bin` (CH559 USB logger) | 35,345 B | **32,089 B** | **-3,256 B (-9.2%)** |
+| `iona.wasm` (WebAssembly) | 19,525 B (`docs/iona.wasm`, Emscripten) | 26,953 B (`aun-wasm`, standalone) | +7,428 B (+38.0%) |
 
 ### Building & Testing `aun-us/`
 

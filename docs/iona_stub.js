@@ -188,7 +188,7 @@ export class IONA {
     if (!this.intf.in) {
       return false;
     }
-    this.intf.in(1, size).then(buffer => {
+    this.intf.in(ep, size).then(buffer => {
       this.storeData(buffer);
       this.exports.iona_transaction_complete(buffer.byteLength);
     });

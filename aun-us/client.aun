@@ -30,7 +30,7 @@ extern "asm" {
     fn iona_data_write_3m(data: u8 in dpl);
 }
 
-#[export_name = "_iona_data_write_3m"]
+#[export("_iona_data_write_3m")]
 #[naked]
 pub unsafe fn asm_iona_data_write_3m() {
     asm!(

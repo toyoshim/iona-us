@@ -23,57 +23,69 @@ fn poll_once() {
     }
 }
 
+#[export]
 pub fn iona_usb_host_check_device_desc(size: u16) {
     wasm_queue_event(UsbHostEventKind::DeviceDesc, size);
     poll_once();
 }
 
+#[export]
 pub fn iona_usb_host_check_configuration_desc(total_len: u16) -> u8 {
     wasm_queue_event(UsbHostEventKind::ConfigDesc, total_len);
     poll_once();
     HID_INTF
 }
 
+#[export]
 pub fn iona_usb_host_check_hid_report_desc(size: u16) {
     HID_INFO_0.report_desc_size = size;
     wasm_queue_event(UsbHostEventKind::HidReportDesc, size);
     poll_once();
 }
 
+#[export]
 pub fn iona_usb_host_check_hid_report(size: u16) {
     wasm_queue_event(UsbHostEventKind::HidReport, size);
     poll_once();
 }
 
+#[export]
 pub fn iona_poll() {
     poll_once();
 }
 
+#[export]
 pub fn iona_transaction_complete(size: u8) {
     wasm_tx_complete(size);
     poll_once();
 }
 
+#[export]
 pub fn iona_get_communication_buffer() -> u32 {
     addr_of(UH_BUF) as u32
 }
 
+#[export]
 pub fn iona_is_device_ready() -> bool {
     HID_INFO_0.hid_state == HID_STATE_READY
 }
 
+#[export]
 pub fn iona_get_device_type() -> u8 {
     HID_INFO_0.dev_type
 }
 
+#[export]
 pub fn iona_get_digital_states() -> u16 {
     ((controller_data(1u8, 0u8, 0u8) as u16) << 8u16) | (controller_data(1u8, 1u8, 0u8) as u16)
 }
 
+#[export]
 pub fn iona_get_analog_state(index: u8) -> u16 {
     controller_analog(index)
 }
 
+#[export]
 pub fn iona_init() {
     SETTINGS = Settings { .. };
     for i in 0u8..6u8 {

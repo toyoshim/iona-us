@@ -91,7 +91,7 @@ extern "asm" {
     fn iona_read_code_u8(addr: u16 in dptr) -> u8 in a;
 }
 
-#[export_name = "_iona_read_code_u8"]
+#[export("_iona_read_code_u8")]
 #[naked]
 pub unsafe fn asm_iona_read_code_u8() {
     asm!(

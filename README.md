@@ -26,6 +26,14 @@ But if sellers respect the original project, please consider to support the proj
 | `logger.bin` (CH559 USB logger) | 35,345 B | **29,496 B** | **-5,849 B (-16.5%)** |
 | `iona.wasm` (WebAssembly) | 19,525 B (legacy Emscripten) | **15,617 B** (`docs/iona.wasm`, `aun-wasm` standalone) | **-3,908 B (-20.0%)** |
 
+### CPU Performance Comparison (`sim559` cycles, CH559 @ 48 MHz)
+
+| Workload | C (SDCC 4.5.0) | Aun (`aun-us/`) | Speedup |
+| :--- | ---: | ---: | ---: |
+| `controller_update` × 100 | 2,236,383 cycles | **1,648,959 cycles** | **1.36x faster (-26.3%)** |
+| `settings_init` + `adjust_x/y` + `rapid_sync` × 200 | 528,985 cycles | **490,133 cycles** | **1.08x faster (-7.3%)** |
+| Cold boot → UART0 banner | 2,010,624 cycles | **1,970,601 cycles** | **1.02x faster (-2.0%)** |
+
 ### Building & Testing `aun-us/`
 
 ```sh

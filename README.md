@@ -22,9 +22,9 @@ But if sellers respect the original project, please consider to support the proj
 
 | Target | C (`us/`) | Aun (`aun-us/`) | Delta |
 | :--- | ---: | ---: | ---: |
-| `iona.bin` (CH559 main firmware) | 52,015 B | **45,576 B** | **-6,439 B (-12.4%)** |
-| `logger.bin` (CH559 USB logger) | 35,345 B | **29,496 B** | **-5,849 B (-16.5%)** |
-| `iona.wasm` (WebAssembly) | 19,525 B (legacy Emscripten) | **15,617 B** (`docs/iona.wasm`, `aun-wasm` standalone) | **-3,908 B (-20.0%)** |
+| `iona.bin` (CH559 main firmware) | 52,015 B | **42,802 B** | **-9,213 B (-17.7%)** |
+| `logger.bin` (CH559 USB logger) | 35,345 B | **28,003 B** | **-7,342 B (-20.8%)** |
+| `iona.wasm` (WebAssembly) | 19,525 B (legacy Emscripten) | **15,540 B** (`docs/iona.wasm`, `aun-wasm` standalone) | **-3,985 B (-20.4%)** |
 
 ### CPU Performance Comparison (`sim559` cycles, CH559 @ 48 MHz)
 
